@@ -31,8 +31,11 @@ bastion_instance_type = "t3.medium"
 # Single repo `tgt-images` is hardcoded in ecr.tf per HARD RULE.
 # No ecr_repos variable.
 
+# NOTE: ECR Pull-Through Cache Rule prefixes are unique per AWS ACCOUNT,
+# not per ECR repo. The sbx env already owns "docker-hub" in this account,
+# so the tgt env must use a distinct prefix to coexist.
 ecr_pull_through_caches = {
-  docker-hub = {
+  tgt-docker-hub = {
     upstream_registry_url = "public.ecr.aws"
   }
 }
