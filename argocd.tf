@@ -68,6 +68,20 @@ resource "kubernetes_namespace" "argocd" {
   # `|| true` on every patch — these resources may not exist (fresh cluster,
   # or already cleaned by a prior partial destroy), and we never want the
   # provisioner to fail the destroy.
+  #
+  # Two-layer cleanup:
+  #   1. Patch finalizers off every leftover ArgoCD CR (Application, AppProject,
+  #      ApplicationSet). These finalizers normally block the namespace from
+  #      terminating once the controller is gone.
+  #   2. Force-empty `spec.finalizers` on the namespace itself via the
+  #      /finalize subresource. This is the standard k8s "stuck namespace"
+  #      recovery — it bypasses the namespace controller entirely and causes
+  #      the namespace to delete within seconds, regardless of in-namespace
+  #      resources. Required because the CR-finalizer patches alone don't
+  #      always succeed: an ArgoCD destroy run on 2026-05-17 (run 25989709626)
+  #      patched CRs successfully but still hit `context deadline exceeded` —
+  #      something else (likely the namespace controller failing to enumerate
+  #      a leftover CRD) was holding spec.finalizers=[kubernetes] indefinitely.
   provisioner "local-exec" {
     when    = destroy
     command = <<-EOT
@@ -87,7 +101,22 @@ resource "kubernetes_namespace" "argocd" {
       kubectl patch applicationsets.argoproj.io -n argocd --all \
         --type=merge -p '{"metadata":{"finalizers":null}}' 2>/dev/null || true
 
-      echo "[finalizer-cleanup] done — namespace can now terminate"
+      echo "[finalizer-cleanup] force-clearing namespace spec.finalizers via /finalize"
+      # The /finalize subresource accepts a Namespace object with finalizers=[]
+      # and immediately empties the field. Requires `jq` (always present on
+      # ubuntu-latest GH runner). Wrapped in `|| true` so a missing namespace
+      # (already gone) does not fail the destroy.
+      if kubectl get namespace argocd >/dev/null 2>&1; then
+        kubectl get namespace argocd -o json \
+          | jq '.spec.finalizers = []' \
+          | kubectl replace --raw "/api/v1/namespaces/argocd/finalize" -f - \
+            >/dev/null 2>&1 || true
+        echo "[finalizer-cleanup] namespace /finalize called"
+      else
+        echo "[finalizer-cleanup] namespace already gone, nothing to /finalize"
+      fi
+
+      echo "[finalizer-cleanup] done"
     EOT
   }
 }
