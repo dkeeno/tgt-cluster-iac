@@ -40,12 +40,55 @@ variable "gitops_repo_url" {
 # -----------------------------------------------------------------------------
 # Namespace
 # -----------------------------------------------------------------------------
+# NOTE on the destroy provisioner below:
+#   helm uninstall keeps the ArgoCD CRDs (resources.keep policy), which means
+#   leftover Application / AppProject / ApplicationSet custom resources stay
+#   in the namespace with `resources-finalizer.argocd.argoproj.io`. With the
+#   ArgoCD controller already torn down by `helm uninstall`, nothing processes
+#   those finalizers — so namespace deletion blocks forever and Terraform hits
+#   `context deadline exceeded` (observed 2026-05-17 destroy run 25989237856).
+#
+#   The provisioner runs BEFORE the namespace is deleted, force-clears the
+#   finalizers on every ArgoCD CR via kubectl patch, then namespace deletion
+#   proceeds cleanly. The workflow installs kubectl + aws CLI in the destroy
+#   job (see .github/workflows/terraform.yml).
+#
+#   Hardcoded cluster_name + region because destroy-time provisioners cannot
+#   reference `var.*` — only `self`, `count.index`, `each.key`. The values
+#   here MUST match var.cluster_name and var.aws_region in variables.tf.
 resource "kubernetes_namespace" "argocd" {
   metadata {
     name = "argocd"
     labels = {
       "managed-by" = "terraform"
     }
+  }
+
+  # Destroy-time finalizer cleanup. Runs immediately before namespace delete.
+  # `|| true` on every patch — these resources may not exist (fresh cluster,
+  # or already cleaned by a prior partial destroy), and we never want the
+  # provisioner to fail the destroy.
+  provisioner "local-exec" {
+    when    = destroy
+    command = <<-EOT
+      set -e
+      echo "[finalizer-cleanup] updating kubeconfig for tgt-eks-01"
+      aws eks update-kubeconfig --name tgt-eks-01 --region us-east-1 || true
+
+      echo "[finalizer-cleanup] patching ArgoCD Application finalizers"
+      kubectl patch applications.argoproj.io -n argocd --all \
+        --type=merge -p '{"metadata":{"finalizers":null}}' 2>/dev/null || true
+
+      echo "[finalizer-cleanup] patching ArgoCD AppProject finalizers"
+      kubectl patch appprojects.argoproj.io -n argocd --all \
+        --type=merge -p '{"metadata":{"finalizers":null}}' 2>/dev/null || true
+
+      echo "[finalizer-cleanup] patching ArgoCD ApplicationSet finalizers"
+      kubectl patch applicationsets.argoproj.io -n argocd --all \
+        --type=merge -p '{"metadata":{"finalizers":null}}' 2>/dev/null || true
+
+      echo "[finalizer-cleanup] done — namespace can now terminate"
+    EOT
   }
 }
 

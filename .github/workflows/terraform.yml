@@ -240,6 +240,14 @@ jobs:
           aws-region: ${{ env.AWS_REGION }}
           role-session-name: gha-tf-destroy-${{ github.run_id }}
 
+      # kubectl is required by the destroy-time provisioner on
+      # kubernetes_namespace.argocd — it patches finalizers on leftover
+      # ArgoCD CRs so the namespace can terminate. See note in argocd.tf.
+      - name: Install kubectl
+        uses: azure/setup-kubectl@v4
+        with:
+          version: 'v1.31.0'
+
       - name: Init
         run: terraform init
 
